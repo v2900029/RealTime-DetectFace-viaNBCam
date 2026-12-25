@@ -3,11 +3,13 @@ import cv2
 from datetime import datetime
 import logging
 import os
+import re
 
 class FaceDector(object):
     SUPPORT_BACKENDS = ('opencv', 'mtcnn', 'yolo')
     # 各模型的信心值分布不同，YOLO 的分數普遍較低
     DEFAULT_SCORE_THR = {'mtcnn': 0.90, 'yolo': 0.50}
+    FACE_CLASS_NAMES = ('face', 'faces', 'human face')
 
     def __init__(self, backend, opencv_xml_path=None, score_thr=None, yolo_model_path=None):
         self.backend = backend.lower()
@@ -40,28 +42,36 @@ class FaceDector(object):
         return face_dector
 
     def __prepare_yolo(self):
-        # 先確認檔案存在，否則 ultralytics 會嘗試自動下載同名的官方模型
-        if self.yolo_model_path is None or not os.path.isfile(self.yolo_model_path):
+        # 先確認檔案存在並使用絕對路徑，否則 ultralytics 會嘗試自動下載同名的官方模型
+        path = None if self.yolo_model_path is None else os.path.abspath(str(self.yolo_model_path))
+        if path is None or not os.path.isfile(path):
             raise FileNotFoundError('YOLO face model not found: {}'.format(self.yolo_model_path))
-        if not self.yolo_model_path.lower().endswith('.pt'):
-            raise ValueError('YOLO model must be a .pt file: {}'.format(self.yolo_model_path))
-        # .pt 檔可能夾帶程式碼，只允許載入已知的模型類別；必須在 import ultralytics 之前設定
-        os.environ.setdefault('ULTRALYTICS_SAFE_LOAD', '1')
+        if not path.lower().endswith('.pt'):
+            raise ValueError('YOLO model must be a .pt file: {}'.format(path))
+        # .pt 檔可能夾帶程式碼，只允許載入已知的模型類別；ultralytics 只在 import 時讀取此設定
+        os.environ['ULTRALYTICS_SAFE_LOAD'] = '1'
         try:
             from ultralytics import YOLO
+            from ultralytics.utils import SAFE_LOAD
         except ImportError as e:
             raise ImportError('The yolo backend needs extra packages: pip install -r requirements-yolo.txt') from e
+        if not SAFE_LOAD:
+            raise RuntimeError('ultralytics was imported before FaceDector without restricted loading; '
+                               'create FaceDector first or set ULTRALYTICS_SAFE_LOAD=1')
 
-        model = YOLO(self.yolo_model_path)
+        try:
+            model = YOLO(path)
+        except TypeError as e:
+            raise ValueError('Cannot load YOLO model (damaged or unsupported .pt file): {}'.format(path)) from e
         if model.task not in ('detect', 'pose'):
             raise ValueError('YOLO model must be a detection model, got: {}'.format(model.task))
-        # 官方 COCO 模型沒有人臉類別，會把整個人或物品誤標為人臉
-        names = model.names
-        self.yolo_classes = [i for i, name in names.items() if 'face' in str(name).lower()]
-        if not self.yolo_classes and len(names) == 1:
-            self.yolo_classes = list(names)
+        # 只接受明確命名為人臉的類別，否則官方模型會把整個人或物品誤標為人臉
+        self.yolo_classes = [i for i, name in model.names.items()
+                             if re.sub(r'[\s_-]+', ' ', str(name)).strip().lower() in self.FACE_CLASS_NAMES]
         if not self.yolo_classes:
-            raise ValueError('YOLO model has no face class: {}'.format(self.yolo_model_path))
+            raise ValueError('YOLO model has no face class: {}, classes: {}'.format(path, list(model.names.values())[:10]))
+        # 首次推論會初始化模型，先執行一次以免拉低 FPS
+        model.predict(np.zeros((640, 640, 3), np.uint8), conf=self.score_thr, classes=self.yolo_classes, verbose=False)
         return model
 
     def __encode_detection(self, detections):

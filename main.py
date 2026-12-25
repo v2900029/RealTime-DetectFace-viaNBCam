@@ -96,6 +96,8 @@ def parse_args():
     args = parser.parse_args()
     if args.backend == 'yolo' and args.model is None:
         parser.error('--backend yolo requires --model')
+    if args.backend != 'yolo' and args.model is not None:
+        parser.error('--model can only be used with --backend yolo')
     return args
 
 

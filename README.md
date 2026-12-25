@@ -23,7 +23,9 @@ When MTCNN starts, `ValueError: I/O operation on closed file` may be printed fro
 
     pip install -r requirements-yolo.txt
 
-You also need a YOLO model trained for **faces**, as an Ultralytics `.pt` file. The official YOLO models have no face class and are rejected. Only use model files from a source you trust; they are loaded in Ultralytics' restricted mode.
+You also need a YOLO model trained for **faces**, as an Ultralytics `.pt` file. Its class must be named `face`, `faces` or `human face`; other models, such as the standard COCO detection and pose models, are rejected. Only use model files from a source you trust; they are loaded in Ultralytics' restricted mode.
+
+YOLO uses an NVIDIA GPU when the installed PyTorch supports it, otherwise the CPU. If you installed `tensorflow[and-cuda]`, use a separate virtual environment for YOLO: both install CUDA libraries, and they overwrite each other's files.
 
 Ultralytics is licensed under AGPL-3.0 and sends anonymous usage statistics (no images) by default. Turn that off with `yolo settings sync=False`.
 

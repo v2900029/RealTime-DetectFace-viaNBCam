@@ -7,7 +7,7 @@ import os
 import time
 
 os.makedirs('logs', exist_ok=True)
-logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='a',
+logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='a', encoding='utf-8',
 	                    format='[%(asctime)s %(levelname)-8s] %(message)s',
 	                    datefmt='%Y%m%d %H:%M:%S',)
 # 錯誤訊息除了寫入 log 檔，也顯示在終端機
@@ -19,13 +19,24 @@ logging.getLogger().addHandler(console)
 # 攝影機或串流偶爾會掉幀，持續讀取失敗超過此秒數才視為斷線
 READ_TIMEOUT_SECONDS = 5
 
+# 內建模型以程式所在位置為準，從其他資料夾執行也能找到
+HAAR_CASCADE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'weights', 'haarcascade_frontalface_default.xml')
+
+
+def is_window_visible():
+    # 視窗不存在時，有些平台回傳 0 或 -1，有些則拋出例外
+    try:
+        return cv2.getWindowProperty(FaceDector.WINDOW_NAME, cv2.WND_PROP_VISIBLE) >= 1
+    except cv2.error:
+        return False
+
 
 def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=None, yolo_model_path=None):
     """
     save_interval: 儲存人臉圖片的最小間隔秒數；None 表示不儲存，0 表示每一幀都儲存
     yolo_model_path: YOLO 人臉模型 (.pt) 的路徑，僅 backend='yolo' 時需要
     """
-    face_detector = FaceDector(backend=backend, opencv_xml_path='weights/haarcascade_frontalface_default.xml', yolo_model_path=yolo_model_path)
+    face_detector = FaceDector(backend=backend, opencv_xml_path=HAAR_CASCADE_PATH, yolo_model_path=yolo_model_path)
     camera_name='output'
     # 開啟攝影機 (整數編號) 或影片檔 (路徑)
     cap = cv2.VideoCapture(cam_id)
@@ -42,6 +53,7 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         is_file = isinstance(cam_id, str) and os.path.isfile(cam_id)
         failing_since = None
         last_saved = None
+        window_opened = False
         # 不把開啟攝影機的時間計入 FPS
         face_detector.start_time = datetime.now()
 
@@ -50,7 +62,6 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             ret, frame = cap.read()
             if ret:
                 failing_since = None
-                # timestamps.append(cap.get(cv2.CAP_PROP_POS_MSEC))
                 faces = face_detector.detecFace(frame)
                 now = time.monotonic()
                 if faces and save_interval is not None and (last_saved is None or now - last_saved >= save_interval):
@@ -77,6 +88,12 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             # 若按下 q 鍵則離開迴圈
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
+
+            # 視窗曾經開啟、現在卻不可見，表示使用者按了關閉鈕
+            if is_window_visible():
+                window_opened = True
+            elif window_opened:
+                break
     finally:
         # Release the camera
         cap.release()
@@ -84,14 +101,22 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         cv2.destroyAllWindows()
 
 
+def non_negative_float(text):
+    value = float(text)
+    if not value >= 0:
+        raise argparse.ArgumentTypeError('must be 0 or greater: {}'.format(text))
+    return value
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description='Real-time face detection')
-    parser.add_argument('--source', default='0', help='camera index or video file path (default: 0)')
-    parser.add_argument('--backend', default='mtcnn', type=str.lower, choices=FaceDector.SUPPORT_BACKENDS)
+    parser.add_argument('--source', default='0', help='camera index, video file path or stream URL (default: 0)')
+    parser.add_argument('--backend', default='mtcnn', type=str.lower, choices=FaceDector.SUPPORT_BACKENDS,
+                        help='face detection method (default: mtcnn)')
     parser.add_argument('--model', default=None, metavar='PATH', help='YOLO face model (.pt), required by --backend yolo')
-    parser.add_argument('--width', type=int, default=1280)
-    parser.add_argument('--height', type=int, default=720)
-    parser.add_argument('--save-interval', type=float, default=None, metavar='SECONDS',
+    parser.add_argument('--width', type=int, default=1280, help='requested camera frame width (default: 1280)')
+    parser.add_argument('--height', type=int, default=720, help='requested camera frame height (default: 720)')
+    parser.add_argument('--save-interval', type=non_negative_float, default=None, metavar='SECONDS',
                         help='save detected faces to outputs/ at most once every SECONDS; 0 saves every frame (default: do not save)')
     args = parser.parse_args()
     if args.backend == 'yolo' and args.model is None:

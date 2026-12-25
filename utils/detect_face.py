@@ -6,6 +6,7 @@ import os
 import re
 
 class FaceDector(object):
+    WINDOW_NAME = 'frame'
     SUPPORT_BACKENDS = ('opencv', 'mtcnn', 'yolo')
     # 各模型的信心值分布不同，YOLO 的分數普遍較低
     DEFAULT_SCORE_THR = {'mtcnn': 0.90, 'yolo': 0.50}
@@ -106,7 +107,7 @@ class FaceDector(object):
     def detecFace(self, frame, scale_factor=1.2, min_neighbors=5, min_size=(50,50)):
         self.fps_idx+=1
         if self.backend == 'opencv':
-            input_img = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) # RGB to gray image
+            input_img = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) # BGR to gray image
             detections = self.face_dector.detectMultiScale(input_img,
                                                         scaleFactor = scale_factor,
                                                         minNeighbors = min_neighbors,
@@ -159,7 +160,11 @@ class FaceDector(object):
                 wh_text = 'Face: ({0},{1}), score={2:.2f}'.format(w,h,detections['confidence'])
             else:
                 wh_text = 'Face: ({0},{1}), score={2}'.format(w,h,detections['confidence'])
-            cv2.putText(frame, wh_text, (x+w, y), cv2.FONT_HERSHEY_COMPLEX_SMALL,  fontScale, lineColor, 1, cv2.LINE_AA)
+            # 標籤預設在框的右上角，超出畫面時往內移
+            (text_w, text_h), _ = cv2.getTextSize(wh_text, cv2.FONT_HERSHEY_COMPLEX_SMALL, fontScale, 1)
+            text_x = max(0, min(x+w, frame.shape[1]-text_w))
+            text_y = max(y, text_h)
+            cv2.putText(frame, wh_text, (text_x, text_y), cv2.FONT_HERSHEY_COMPLEX_SMALL,  fontScale, lineColor, 1, cv2.LINE_AA)
         return frame
     
     def update_fps(self):
@@ -170,6 +175,6 @@ class FaceDector(object):
         if with_fps:
             fps_text = 'FPS: {0}'.format(self.fps)
             cv2.putText(frame, fps_text, (10, 20), cv2.FONT_HERSHEY_COMPLEX_SMALL,  fontScale, lineColor, 1, cv2.LINE_AA)
-            cv2.imshow('frame', frame)
+            cv2.imshow(self.WINDOW_NAME, frame)
         else:
-            cv2.imshow('frame', frame)
+            cv2.imshow(self.WINDOW_NAME, frame)

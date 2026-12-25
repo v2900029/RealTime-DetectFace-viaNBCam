@@ -93,17 +93,14 @@ def test_saved_image_is_the_face_region(detector, frame):
     assert image.min() > 250
 
 
-def raise_cv2_error(path, image):
-    raise cv2.error('write failed')
-
-
-@pytest.mark.parametrize('imwrite', [lambda path, image: False, raise_cv2_error])
-def test_failed_save_is_logged_and_does_not_stop(detector, frame, monkeypatch, caplog, imwrite):
-    monkeypatch.setattr(cv2, 'imwrite', imwrite)
+def test_failed_save_is_logged_and_does_not_stop(detector, frame, caplog):
+    os.mkdir('face-1.jpg')  # 同名資料夾會讓第一張無法寫入
+    empty = [200, 200, 10, 10]  # 完全在畫面外，裁切後沒有內容
     with caplog.at_level(logging.INFO):
-        detector.save_faces(frame, [face([0, 0, 10, 10]), face([20, 20, 10, 10])])
+        detector.save_faces(frame, [face([0, 0, 10, 10]), face(empty), face([20, 20, 10, 10])], save_name='face')
     assert caplog.text.count('Failed to save face image') == 2
-    assert 'bbox' not in caplog.text
+    assert caplog.text.count('bbox') == 1
+    assert os.path.isfile('face-3.jpg')
 
 
 def test_unusable_output_directory_is_logged(detector, frame, caplog):

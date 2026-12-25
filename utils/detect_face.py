@@ -127,14 +127,16 @@ class FaceDector(object):
 
     @staticmethod
     def _write_face(path, image):
-        # 存檔失敗只記錄錯誤，不中斷即時偵測；cv2.imwrite 失敗時可能回傳 False 或拋出例外
+        # 不使用 cv2.imwrite，因為它在 Windows 上無法處理中文檔名
+        # 存檔失敗只記錄錯誤，不中斷即時偵測
         try:
-            saved = cv2.imwrite(path, image)
-        except cv2.error:
-            saved = False
-        if not saved:
-            logging.error('Failed to save face image: {}'.format(path))
-        return saved
+            _, data = cv2.imencode('.jpg', image)
+            with open(path, 'wb') as f:
+                f.write(data)
+        except (cv2.error, OSError) as e:
+            logging.error('Failed to save face image: {} ({})'.format(path, str(e).strip()))
+            return False
+        return True
 
     def save_faces(self, frame, faces, save_name='output', save_path='./', verbose=1):
         face_index=0

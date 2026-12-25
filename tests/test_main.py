@@ -1,3 +1,4 @@
+import csv
 import os
 
 import cv2
@@ -83,6 +84,11 @@ def one_face(monkeypatch):
     monkeypatch.setattr(FaceDector, 'detecFace', lambda self, frame: [face])
 
 
+def read_csv(path):
+    with open(path, newline='', encoding='utf-8-sig') as f:
+        return list(csv.DictReader(f))
+
+
 def test_video_file_plays_to_the_end(main, window, video):
     main.open_camera(video, backend='opencv')
     assert window.shown == 5
@@ -137,6 +143,67 @@ def test_save_interval(main, video, one_face, interval, expected):
     main.open_camera(video, backend='opencv', save_interval=interval)
     saved = os.listdir('outputs') if os.path.isdir('outputs') else []
     assert len(saved) == expected
+
+
+def test_save_interval_uses_video_time(main, video, one_face):
+    # 影片為 10 FPS，共 5 幀；結果不受處理速度影響
+    main.open_camera(video, backend='opencv', save_interval=0.2)
+    assert sorted(os.listdir('outputs')) == [
+        'video-opencv-f000000-0.000s-1.jpg', 'video-opencv-f000002-0.200s-1.jpg', 'video-opencv-f000004-0.400s-1.jpg']
+
+
+def test_csv_has_one_row_per_face(main, video, monkeypatch):
+    results = iter([
+        [], [{'box': [1, 2, 3, 4], 'confidence': 0.95, 'backend': 'mtcnn', 'keypoints': None},
+             {'box': [5, 6, 7, 8], 'confidence': None, 'backend': 'opencv', 'keypoints': None}],
+        [], [], [{'box': [9, 9, 9, 9], 'confidence': 0.5, 'backend': 'yolo', 'keypoints': None}],
+    ])
+    monkeypatch.setattr(FaceDector, 'detecFace', lambda self, frame: next(results))
+    main.open_camera(video, backend='opencv', csv_path='faces.csv')
+    assert [tuple(row.values()) for row in read_csv('faces.csv')] == [
+        ('video.avi', '1', '0.100', '1', '1', '2', '3', '4', '0.95', 'mtcnn'),
+        ('video.avi', '1', '0.100', '2', '5', '6', '7', '8', '', 'opencv'),
+        ('video.avi', '4', '0.400', '1', '9', '9', '9', '9', '0.5', 'yolo'),
+    ]
+    assert not os.path.exists('outputs')
+
+
+def test_existing_csv_is_not_overwritten(main, video):
+    with open('faces.csv', 'w') as f:
+        f.write('earlier results')
+    with pytest.raises(FileExistsError):
+        main.open_camera(video, backend='opencv', csv_path='faces.csv')
+    assert open('faces.csv').read() == 'earlier results'
+
+
+def test_csv_keeps_results_when_the_camera_is_lost(main, capture, one_face):
+    capture([True, False, True])
+    with pytest.raises(RuntimeError, match='Lost video source'):
+        main.open_camera(0, backend='opencv', csv_path='faces.csv')
+    rows = read_csv('faces.csv')
+    assert [(row['source'], row['frame']) for row in rows] == [('0', '0'), ('0', '1')]
+    assert rows[0]['time_sec'] == '0.000'
+
+
+@pytest.mark.parametrize('url', ['rtsp://user:secret@camera/a@b', 'rtsp://user:sec@ret@camera/a@b'])
+def test_csv_does_not_contain_stream_password(main, window, capture, one_face, url):
+    capture([True])
+    window.quit_after = 1
+    main.open_camera(url, backend='opencv', csv_path='faces.csv')
+    assert read_csv('faces.csv')[0]['source'] == 'rtsp://camera/a@b'
+
+
+@pytest.mark.parametrize('msec, fps, frame_index, expected', [
+    (0, 10, 0, 0),
+    (533, 10, 3, 0.533),  # 可變幀率：以時間戳記為準
+    (0, 10, 3, 0.3),      # 沒有時間戳記
+    (0, 0, 3, 0),
+])
+def test_video_time(main, msec, fps, frame_index, expected):
+    class Capture:
+        def get(self, prop):
+            return {cv2.CAP_PROP_POS_MSEC: msec, cv2.CAP_PROP_FPS: fps}[prop]
+    assert main.get_video_time(Capture(), frame_index) == pytest.approx(expected)
 
 
 def parse(main, monkeypatch, *args):

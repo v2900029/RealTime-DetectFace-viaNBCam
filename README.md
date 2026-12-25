@@ -1,6 +1,11 @@
 # RealTime-DetectFace-viaNBCam
 
-Real-time Face Detection using Laptop camera
+Find the faces in a video.
+
+This project was the first step of a research project: locating the faces in video footage so that later steps can work with them. It reads a video file, a laptop camera or a stream, draws a box around each face, and can save the cropped faces as images.
+
+* Three detection methods are available: MTCNN, OpenCV Haar cascades and YOLO.
+* It only finds **where** faces are. It does not identify **who** they are.
 
 ## Requirements
 

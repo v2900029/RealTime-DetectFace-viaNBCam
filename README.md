@@ -5,7 +5,7 @@ Real-time Face Detection using Laptop camera
 ## Requirements
 
 * Python 3.13
-* tensorflow == 2.22.1
+* tensorflow == 2.22.1 (on macOS, Apple Silicon only)
 * mtcnn == 1.0.0
 * opencv-python == 4.14.0.94 (OpenCV 5 no longer ships `CascadeClassifier`)
 
@@ -13,7 +13,11 @@ Install:
 
     pip install -r requirements.txt
 
-MTCNN runs on the first GPU that TensorFlow detects, otherwise on the CPU. TensorFlow does not support GPUs on native Windows; use WSL2 there.
+MTCNN runs on the first GPU that TensorFlow detects, otherwise on the CPU. To use an NVIDIA GPU on Linux or WSL2, also install the CUDA libraries (TensorFlow does not support GPUs on native Windows):
+
+    pip install "tensorflow[and-cuda]==2.22.1"
+
+When MTCNN starts, `ValueError: I/O operation on closed file` may be printed from `lz4/frame/__init__.py`. It is harmless: the weights are loaded correctly.
 
 ## USAGE
 

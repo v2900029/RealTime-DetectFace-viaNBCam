@@ -72,7 +72,8 @@ class FaceDector(object):
                                                         flags = cv2.CASCADE_SCALE_IMAGE)
             faces = self.__encode_detection(detections)
         elif self.backend == 'mtcnn':
-            detections = self.face_dector.detect_faces(frame)
+            # OpenCV 影像為 BGR，MTCNN 需要 RGB
+            detections = self.face_dector.detect_faces(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             faces = self.__encode_detection(detections)
         
         return faces                

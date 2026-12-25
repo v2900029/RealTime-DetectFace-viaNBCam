@@ -1,5 +1,4 @@
-tensorflow==1.14.0
-opencv-python==4.5.3.56
-keras==2.6.0
-mtcnn==0.1.1
-protobuf<3.21
+tensorflow==2.22.1
+mtcnn==1.0.0
+# OpenCV 5 no longer ships CascadeClassifier in opencv-python
+opencv-python==4.14.0.94

@@ -2,14 +2,16 @@
 
 Real-time Face Detection using Laptop camera
 
-Note that tensorflow-gpu version can be used instead if a GPU device is available on the system, which will speedup the results.
-
 ## Requirements
 
-* Python 3
-* tensorflow >= 1.9.0
-* opencv-python == 4.5.3
-* keras == 2.4.0
+* Python 3.13
+* tensorflow == 2.22.1
+* mtcnn == 1.0.0
+* opencv-python == 4.14.0.94 (OpenCV 5 no longer ships `CascadeClassifier`)
+
+Install:
+
+    pip install -r requirements.txt
 
 ## USAGE
 

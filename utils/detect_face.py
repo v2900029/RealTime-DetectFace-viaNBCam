@@ -1,7 +1,7 @@
 import numpy as np
 import cv2 
 from datetime import datetime
-from mtcnn.mtcnn import MTCNN
+from mtcnn import MTCNN
 import logging
 import os
 
@@ -20,7 +20,7 @@ class FaceDector(object):
         if self.backend == 'opencv':
             face_dector = cv2.CascadeClassifier(self.opencv_xml_path)
         elif self.backend == 'mtcnn':
-            face_dector = MTCNN(weights_file='weights/mtcnn_weights.npy')
+            face_dector = MTCNN()
         return face_dector
 
     def __encode_detection(self, detections):
@@ -106,7 +106,7 @@ class FaceDector(object):
     
     def update_fps(self):
         # Calculate frames per second 
-        self.fps  = np.int(self.fps_idx / (datetime.now()-self.start_time).total_seconds() )
+        self.fps = int(self.fps_idx / (datetime.now()-self.start_time).total_seconds() )
 
     def show_image(self, frame, with_fps=True, fontScale=0.5, lineColor=(0,255,255)):
         if with_fps:

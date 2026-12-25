@@ -3,6 +3,7 @@ import cv2
 from datetime import datetime
 from mtcnn.mtcnn import MTCNN
 import logging
+import os
 
 class FaceDector(object):
     def __init__(self, backend, opencv_xml_path=None, score_thr=0.90):
@@ -64,14 +65,21 @@ class FaceDector(object):
         
         return faces                
 
+    @staticmethod
+    def _write_face(path, image):
+        # cv2.imwrite 失敗時只回傳 False，不會拋出例外
+        if not cv2.imwrite(path, image):
+            raise IOError('Failed to save face image: {}'.format(path))
+
     def save_faces(self, frame, faces, save_name='output', save_path='./', verbose=1):
         face_index=0
+        os.makedirs(save_path, exist_ok=True)
         if self.backend == 'opencv':
             for detection in faces:
                 face_index += 1
                 x, y, w, h = detection["box"]
                 detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
-                cv2.imwrite('{}{}-{:d}.jpg'.format(save_path, save_name, face_index), detected_face)
+                self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face)
                 self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
 
         elif self.backend == 'mtcnn':
@@ -80,7 +88,7 @@ class FaceDector(object):
                     face_index += 1
                     x, y, w, h = detection["box"]
                     detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
-                    cv2.imwrite('{}{}-{:3d}.jpg'.format(save_path, save_name, face_index), detected_face)
+                    self._write_face(os.path.join(save_path, '{}-{:3d}.jpg'.format(save_name, face_index)), detected_face)
                     self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
 
     def draw_faces(self, frame, faces, fontScale=0.5, lineColor=(0,255,255)):

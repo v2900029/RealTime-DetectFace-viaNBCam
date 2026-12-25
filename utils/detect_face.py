@@ -4,6 +4,7 @@ from datetime import datetime
 from mtcnn import MTCNN
 import logging
 import os
+import tensorflow as tf
 
 class FaceDector(object):
     SUPPORT_BACKENDS = ('opencv', 'mtcnn')
@@ -27,7 +28,9 @@ class FaceDector(object):
             if face_dector.empty():
                 raise ValueError('Invalid Haar cascade file: {}'.format(self.opencv_xml_path))
         elif self.backend == 'mtcnn':
-            face_dector = MTCNN()
+            # mtcnn 預設固定使用 CPU，有 GPU 時需明確指定
+            device = 'GPU:0' if tf.config.list_physical_devices('GPU') else 'CPU:0'
+            face_dector = MTCNN(device=device)
         return face_dector
 
     def __encode_detection(self, detections):
@@ -76,19 +79,28 @@ class FaceDector(object):
 
     @staticmethod
     def _write_face(path, image):
-        # cv2.imwrite 失敗時只回傳 False，不會拋出例外
-        if not cv2.imwrite(path, image):
-            raise IOError('Failed to save face image: {}'.format(path))
+        # 存檔失敗只記錄錯誤，不中斷即時偵測；cv2.imwrite 失敗時可能回傳 False 或拋出例外
+        try:
+            saved = cv2.imwrite(path, image)
+        except cv2.error:
+            saved = False
+        if not saved:
+            logging.error('Failed to save face image: {}'.format(path))
+        return saved
 
     def save_faces(self, frame, faces, save_name='output', save_path='./', verbose=1):
         face_index=0
-        os.makedirs(save_path, exist_ok=True)
+        try:
+            os.makedirs(save_path, exist_ok=True)
+        except OSError as e:
+            logging.error('Cannot create output directory: {}'.format(e))
+            return
         for detection in faces:
             face_index += 1
             x, y, w, h = detection["box"]
             detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
-            self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face)
-            self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
+            if self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face):
+                self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
 
     def draw_faces(self, frame, faces, fontScale=0.5, lineColor=(0,255,255)):
         # Draw a rectangle around the faces

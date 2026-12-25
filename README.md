@@ -13,6 +13,8 @@ Install:
 
     pip install -r requirements.txt
 
+MTCNN runs on the first GPU that TensorFlow detects, otherwise on the CPU. TensorFlow does not support GPUs on native Windows; use WSL2 there.
+
 ## USAGE
 
 Using Notebook Camera (press `q` in the window to quit):

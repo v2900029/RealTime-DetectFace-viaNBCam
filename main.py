@@ -10,10 +10,14 @@ os.makedirs('logs', exist_ok=True)
 logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='a',
 	                    format='[%(asctime)s %(levelname)-8s] %(message)s',
 	                    datefmt='%Y%m%d %H:%M:%S',)
+# 錯誤訊息除了寫入 log 檔，也顯示在終端機
+console = logging.StreamHandler()
+console.setLevel(logging.ERROR)
+logging.getLogger().addHandler(console)
 
 
-# 攝影機偶爾會掉幀，連續失敗超過此次數才視為斷線
-MAX_CAMERA_READ_FAILURES = 30
+# 攝影機或串流偶爾會掉幀，持續讀取失敗超過此秒數才視為斷線
+READ_TIMEOUT_SECONDS = 5
 
 
 def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=None):
@@ -33,9 +37,9 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_size[0])
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_size[1])
 
-        # 影片檔讀取失敗代表播放完畢，不需重試
-        max_failures = MAX_CAMERA_READ_FAILURES if isinstance(cam_id, int) else 1
-        failures = 0
+        # 影片檔讀取失敗代表播放完畢；其餘來源 (攝影機、串流) 則需重試
+        is_file = isinstance(cam_id, str) and os.path.isfile(cam_id)
+        failing_since = None
         last_saved = None
         # 不把開啟攝影機的時間計入 FPS
         face_detector.start_time = datetime.now()
@@ -44,7 +48,7 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             # 從攝影機擷取一張影像
             ret, frame = cap.read()
             if ret:
-                failures = 0
+                failing_since = None
                 # timestamps.append(cap.get(cv2.CAP_PROP_POS_MSEC))
                 faces = face_detector.detecFace(frame)
                 now = time.monotonic()
@@ -55,11 +59,15 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                 # show cap frame with fps
                 face_detector.update_fps()
                 face_detector.show_image(frame, with_fps=True, fontScale=0.5, lineColor=(0,255,255))
+            elif is_file:
+                logging.info('End of video: {!r}'.format(cam_id))
+                break
+            elif failing_since is None:
+                failing_since = time.monotonic()
+            elif time.monotonic() - failing_since >= READ_TIMEOUT_SECONDS:
+                raise RuntimeError('Lost video source: {!r}'.format(cam_id))
             else:
-                failures += 1
-                if failures >= max_failures:
-                    logging.info('No more frames from source: {!r}'.format(cam_id))
-                    break
+                time.sleep(0.05)
 
             if face_detector.fps_idx>=1024:
                 face_detector.start_time = datetime.now()

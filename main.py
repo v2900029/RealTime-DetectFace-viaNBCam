@@ -65,7 +65,7 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                 faces = face_detector.detecFace(frame)
                 now = time.monotonic()
                 if faces and save_interval is not None and (last_saved is None or now - last_saved >= save_interval):
-                    face_detector.save_faces(frame, faces, save_name='{0}-{1}'.format(camera_name, datetime.now().strftime('%Y%m%d %H-%M-%S.%f')[:-3]), save_path='./outputs/', verbose=1)
+                    face_detector.save_faces(frame, faces, save_name='{0}-{1}'.format(camera_name, datetime.now().strftime('%Y%m%d %H-%M-%S.%f')), save_path='./outputs/', verbose=1)
                     last_saved = now
                 frame = face_detector.draw_faces(frame, faces, fontScale=0.5, lineColor=(0,255,255))
                 # show cap frame with fps

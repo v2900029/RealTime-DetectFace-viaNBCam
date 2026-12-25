@@ -73,6 +73,13 @@ From Python:
 * `weights/haarcascade_frontalface_default.xml`: used by the OpenCV backend.
 * `weights/mtcnn_weights.npy`: not used by the current code. mtcnn 1.0.0 ships the same weights.
 
+## Tests
+
+    pip install -r requirements-dev.txt
+    python -m pytest
+
+The tests need no camera, display or face images. YOLO tests are skipped unless `requirements-yolo.txt` is installed.
+
 ## License
 
 This project is licensed under GPL-3.0, see [LICENSE](LICENSE). Third-party packages and models have their own licenses.

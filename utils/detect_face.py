@@ -1,21 +1,22 @@
 import numpy as np
 import cv2 
 from datetime import datetime
-from mtcnn import MTCNN
 import logging
 import os
-import tensorflow as tf
 
 class FaceDector(object):
-    SUPPORT_BACKENDS = ('opencv', 'mtcnn')
+    SUPPORT_BACKENDS = ('opencv', 'mtcnn', 'yolo')
+    # 各模型的信心值分布不同，YOLO 的分數普遍較低
+    DEFAULT_SCORE_THR = {'mtcnn': 0.90, 'yolo': 0.50}
 
-    def __init__(self, backend, opencv_xml_path=None, score_thr=0.90):
+    def __init__(self, backend, opencv_xml_path=None, score_thr=None, yolo_model_path=None):
         self.backend = backend.lower()
         if self.backend not in self.SUPPORT_BACKENDS:
             raise ValueError('Unsupported backend: {!r}, choose from {}'.format(backend, self.SUPPORT_BACKENDS))
         self.opencv_xml_path = opencv_xml_path
+        self.yolo_model_path = yolo_model_path
+        self.score_thr = self.DEFAULT_SCORE_THR.get(self.backend) if score_thr is None else score_thr
         self.face_dector = self.__prepare_detector()
-        self.score_thr = score_thr
         self.start_time = datetime.now()
         self.fps_idx = 0
         self.fps = 0
@@ -28,10 +29,40 @@ class FaceDector(object):
             if face_dector.empty():
                 raise ValueError('Invalid Haar cascade file: {}'.format(self.opencv_xml_path))
         elif self.backend == 'mtcnn':
+            # 各 backend 的大型套件只在使用時才載入
+            import tensorflow as tf
+            from mtcnn import MTCNN
             # mtcnn 預設固定使用 CPU，有 GPU 時需明確指定
             device = 'GPU:0' if tf.config.list_physical_devices('GPU') else 'CPU:0'
             face_dector = MTCNN(device=device)
+        elif self.backend == 'yolo':
+            face_dector = self.__prepare_yolo()
         return face_dector
+
+    def __prepare_yolo(self):
+        # 先確認檔案存在，否則 ultralytics 會嘗試自動下載同名的官方模型
+        if self.yolo_model_path is None or not os.path.isfile(self.yolo_model_path):
+            raise FileNotFoundError('YOLO face model not found: {}'.format(self.yolo_model_path))
+        if not self.yolo_model_path.lower().endswith('.pt'):
+            raise ValueError('YOLO model must be a .pt file: {}'.format(self.yolo_model_path))
+        # .pt 檔可能夾帶程式碼，只允許載入已知的模型類別；必須在 import ultralytics 之前設定
+        os.environ.setdefault('ULTRALYTICS_SAFE_LOAD', '1')
+        try:
+            from ultralytics import YOLO
+        except ImportError as e:
+            raise ImportError('The yolo backend needs extra packages: pip install -r requirements-yolo.txt') from e
+
+        model = YOLO(self.yolo_model_path)
+        if model.task not in ('detect', 'pose'):
+            raise ValueError('YOLO model must be a detection model, got: {}'.format(model.task))
+        # 官方 COCO 模型沒有人臉類別，會把整個人或物品誤標為人臉
+        names = model.names
+        self.yolo_classes = [i for i, name in names.items() if 'face' in str(name).lower()]
+        if not self.yolo_classes and len(names) == 1:
+            self.yolo_classes = list(names)
+        if not self.yolo_classes:
+            raise ValueError('YOLO model has no face class: {}'.format(self.yolo_model_path))
+        return model
 
     def __encode_detection(self, detections):
         faces = []
@@ -45,21 +76,22 @@ class FaceDector(object):
                 if face['confidence'] >= self.score_thr:
                     face['backend'] = self.backend
                     faces.append(face)
+        elif self.backend == 'yolo':
+            for (x1, y1, x2, y2), score in zip(detections.xyxy.int().tolist(), detections.conf.tolist()):
+                face = {'box': [x1, y1, x2-x1, y2-y1], 'backend': self.backend, 'keypoints': None, 'confidence': score}
+                faces.append(face)
         else:
             faces = None
         return faces
 
     def _update_log(self, face_index, detection, filename, verbose=0):
         x, y, w, h = detection["box"]
-        if self.backend =='opencv' and verbose == 1:
+        if verbose == 1:
             logging.info("--------------------------------------------")
             logging.info("Face {}{}:".format(filename, face_index))
             logging.info("\tbbox: (x, y, w, h) = ({0}, {1}, {2}, {3})".format(x, y, w, h))
-        elif self.backend =='mtcnn' and verbose == 1:
-            logging.info("--------------------------------------------")
-            logging.info("Face {}{}:".format(filename, face_index))
-            logging.info("\tbbox: (x, y, w, h) = ({0}, {1}, {2}, {3})".format(x, y, w, h))
-            logging.info("\tconfidence: {:.3f}".format(detection["confidence"]))     
+            if detection["confidence"] is not None:
+                logging.info("\tconfidence: {:.3f}".format(detection["confidence"]))
 
     def detecFace(self, frame, scale_factor=1.2, min_neighbors=5, min_size=(50,50)):
         self.fps_idx+=1
@@ -74,6 +106,10 @@ class FaceDector(object):
         elif self.backend == 'mtcnn':
             # OpenCV 影像為 BGR，MTCNN 需要 RGB
             detections = self.face_dector.detect_faces(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            faces = self.__encode_detection(detections)
+        elif self.backend == 'yolo':
+            # ultralytics 接受 BGR 影像，會自行轉換
+            detections = self.face_dector.predict(frame, conf=self.score_thr, classes=self.yolo_classes, verbose=False)[0].boxes
             faces = self.__encode_detection(detections)
         
         return faces                
@@ -109,7 +145,7 @@ class FaceDector(object):
             # get coordinates
             (x, y, w, h) = detections['box']
             cv2.rectangle(frame, (x, y), (x+w, y+h), lineColor, 2)
-            if self.backend == 'mtcnn':
+            if detections['confidence'] is not None:
                 wh_text = 'Face: ({0},{1}), score={2:.2f}'.format(w,h,detections['confidence'])
             else:
                 wh_text = 'Face: ({0},{1}), score={2}'.format(w,h,detections['confidence'])

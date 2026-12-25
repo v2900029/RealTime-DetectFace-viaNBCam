@@ -19,12 +19,21 @@ MTCNN runs on the first GPU that TensorFlow detects, otherwise on the CPU. To us
 
 When MTCNN starts, `ValueError: I/O operation on closed file` may be printed from `lz4/frame/__init__.py`. It is harmless: the weights are loaded correctly.
 
+### YOLO (optional)
+
+    pip install -r requirements-yolo.txt
+
+You also need a YOLO model trained for **faces**, as an Ultralytics `.pt` file. The official YOLO models have no face class and are rejected. Only use model files from a source you trust; they are loaded in Ultralytics' restricted mode.
+
+Ultralytics is licensed under AGPL-3.0 and sends anonymous usage statistics (no images) by default. Turn that off with `yolo settings sync=False`.
+
 ## USAGE
 
 Using Notebook Camera (press `q` in the window to quit):
 
     python main.py --backend mtcnn     # MTCNN (default)
     python main.py --backend opencv    # OpenCV
+    python main.py --backend yolo --model weights/yolo-face.pt    # YOLO
 
 Using .mp4 video:
 
@@ -44,3 +53,4 @@ From Python:
 
 1. MTCNN (https://github.com/ipazc/mtcnn)
 2. OpenCV (https://opencv.org/)
+3. Ultralytics YOLO (https://github.com/ultralytics/ultralytics)

@@ -20,11 +20,12 @@ logging.getLogger().addHandler(console)
 READ_TIMEOUT_SECONDS = 5
 
 
-def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=None):
+def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=None, yolo_model_path=None):
     """
     save_interval: 儲存人臉圖片的最小間隔秒數；None 表示不儲存，0 表示每一幀都儲存
+    yolo_model_path: YOLO 人臉模型 (.pt) 的路徑，僅 backend='yolo' 時需要
     """
-    face_detector = FaceDector(backend=backend, opencv_xml_path='weights/haarcascade_frontalface_default.xml', score_thr=0.90)
+    face_detector = FaceDector(backend=backend, opencv_xml_path='weights/haarcascade_frontalface_default.xml', yolo_model_path=yolo_model_path)
     camera_name='output'
     # 開啟攝影機 (整數編號) 或影片檔 (路徑)
     cap = cv2.VideoCapture(cam_id)
@@ -87,14 +88,18 @@ def parse_args():
     parser = argparse.ArgumentParser(description='Real-time face detection')
     parser.add_argument('--source', default='0', help='camera index or video file path (default: 0)')
     parser.add_argument('--backend', default='mtcnn', type=str.lower, choices=FaceDector.SUPPORT_BACKENDS)
+    parser.add_argument('--model', default=None, metavar='PATH', help='YOLO face model (.pt), required by --backend yolo')
     parser.add_argument('--width', type=int, default=1280)
     parser.add_argument('--height', type=int, default=720)
     parser.add_argument('--save-interval', type=float, default=None, metavar='SECONDS',
                         help='save detected faces to outputs/ at most once every SECONDS; 0 saves every frame (default: do not save)')
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.backend == 'yolo' and args.model is None:
+        parser.error('--backend yolo requires --model')
+    return args
 
 
 if __name__ == '__main__':
     args = parse_args()
     source = int(args.source) if args.source.isdigit() else args.source
-    open_camera(cam_id=source, cap_size=(args.width, args.height), backend=args.backend, save_interval=args.save_interval)
+    open_camera(cam_id=source, cap_size=(args.width, args.height), backend=args.backend, save_interval=args.save_interval, yolo_model_path=args.model)

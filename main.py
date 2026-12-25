@@ -1,12 +1,13 @@
-import numpy as np
+import argparse
 import cv2 
 from datetime import datetime
 from utils.detect_face import FaceDector
 import logging
 import os
+import time
 
 os.makedirs('logs', exist_ok=True)
-logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='w',
+logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='a',
 	                    format='[%(asctime)s %(levelname)-8s] %(message)s',
 	                    datefmt='%Y%m%d %H:%M:%S',)
 
@@ -15,7 +16,11 @@ logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.n
 MAX_CAMERA_READ_FAILURES = 30
 
 
-def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn'):
+def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=None):
+    """
+    save_interval: 儲存人臉圖片的最小間隔秒數；None 表示不儲存，0 表示每一幀都儲存
+    """
+    face_detector = FaceDector(backend=backend, opencv_xml_path='weights/haarcascade_frontalface_default.xml', score_thr=0.90)
     camera_name='output'
     # 開啟攝影機 (整數編號) 或影片檔 (路徑)
     cap = cv2.VideoCapture(cam_id)
@@ -28,14 +33,12 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn'):
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_size[0])
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_size[1])
 
-        if backend =='opencv':
-            face_detector = FaceDector(backend=backend, opencv_xml_path='weights/haarcascade_frontalface_default.xml')
-        elif backend == 'mtcnn':
-            face_detector = FaceDector(backend=backend, score_thr=0.90)
-
         # 影片檔讀取失敗代表播放完畢，不需重試
         max_failures = MAX_CAMERA_READ_FAILURES if isinstance(cam_id, int) else 1
         failures = 0
+        last_saved = None
+        # 不把開啟攝影機的時間計入 FPS
+        face_detector.start_time = datetime.now()
 
         while(True):
             # 從攝影機擷取一張影像
@@ -44,7 +47,10 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn'):
                 failures = 0
                 # timestamps.append(cap.get(cv2.CAP_PROP_POS_MSEC))
                 faces = face_detector.detecFace(frame)
-                face_detector.save_faces(frame, faces, save_name='{0}-{1}'.format(camera_name, datetime.now().strftime('%Y%m%d %H-%M-%S.%f')[:-3]), save_path='./outputs/', verbose=1)
+                now = time.monotonic()
+                if faces and save_interval is not None and (last_saved is None or now - last_saved >= save_interval):
+                    face_detector.save_faces(frame, faces, save_name='{0}-{1}'.format(camera_name, datetime.now().strftime('%Y%m%d %H-%M-%S.%f')[:-3]), save_path='./outputs/', verbose=1)
+                    last_saved = now
                 frame = face_detector.draw_faces(frame, faces, fontScale=0.5, lineColor=(0,255,255))
                 # show cap frame with fps
                 face_detector.update_fps()
@@ -69,10 +75,18 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn'):
         cv2.destroyAllWindows()
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description='Real-time face detection')
+    parser.add_argument('--source', default='0', help='camera index or video file path (default: 0)')
+    parser.add_argument('--backend', default='mtcnn', type=str.lower, choices=FaceDector.SUPPORT_BACKENDS)
+    parser.add_argument('--width', type=int, default=1280)
+    parser.add_argument('--height', type=int, default=720)
+    parser.add_argument('--save-interval', type=float, default=None, metavar='SECONDS',
+                        help='save detected faces to outputs/ at most once every SECONDS; 0 saves every frame (default: do not save)')
+    return parser.parse_args()
+
+
 if __name__ == '__main__':
-    ## Using NBcam
-    open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn') # MTCNN
-    open_camera(cam_id=0, cap_size=(1280,720), backend='opencv') # OpenCV
-    ## Using .mp4 video 
-    open_camera(cam_id='data/2021102716333349.mp4', cap_size=(1280,720), backend='mtcnn') # MTCNN
-    open_camera(cam_id='data/2021102716333349.mp4', cap_size=(1280,720), backend='mtcnn') # OpenCV
+    args = parse_args()
+    source = int(args.source) if args.source.isdigit() else args.source
+    open_camera(cam_id=source, cap_size=(args.width, args.height), backend=args.backend, save_interval=args.save_interval)

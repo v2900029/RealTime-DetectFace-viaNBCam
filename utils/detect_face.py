@@ -6,19 +6,26 @@ import logging
 import os
 
 class FaceDector(object):
+    SUPPORT_BACKENDS = ('opencv', 'mtcnn')
+
     def __init__(self, backend, opencv_xml_path=None, score_thr=0.90):
         self.backend = backend.lower()
+        if self.backend not in self.SUPPORT_BACKENDS:
+            raise ValueError('Unsupported backend: {!r}, choose from {}'.format(backend, self.SUPPORT_BACKENDS))
         self.opencv_xml_path = opencv_xml_path
         self.face_dector = self.__prepare_detector()
         self.score_thr = score_thr
         self.start_time = datetime.now()
         self.fps_idx = 0
         self.fps = 0
-        # self.support_backends = ['opencv', 'mtcnn']
 
     def __prepare_detector(self):
         if self.backend == 'opencv':
+            if self.opencv_xml_path is None or not os.path.isfile(self.opencv_xml_path):
+                raise FileNotFoundError('Haar cascade file not found: {}'.format(self.opencv_xml_path))
             face_dector = cv2.CascadeClassifier(self.opencv_xml_path)
+            if face_dector.empty():
+                raise ValueError('Invalid Haar cascade file: {}'.format(self.opencv_xml_path))
         elif self.backend == 'mtcnn':
             face_dector = MTCNN()
         return face_dector
@@ -31,8 +38,10 @@ class FaceDector(object):
                 faces.append(face)
         elif self.backend == 'mtcnn':
             for face in detections:
-                face['backend'] = self.backend
-                faces.append(face)
+                # 在此統一過濾低信心值，讓畫框與存檔的結果一致
+                if face['confidence'] >= self.score_thr:
+                    face['backend'] = self.backend
+                    faces.append(face)
         else:
             faces = None
         return faces
@@ -74,22 +83,12 @@ class FaceDector(object):
     def save_faces(self, frame, faces, save_name='output', save_path='./', verbose=1):
         face_index=0
         os.makedirs(save_path, exist_ok=True)
-        if self.backend == 'opencv':
-            for detection in faces:
-                face_index += 1
-                x, y, w, h = detection["box"]
-                detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
-                self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face)
-                self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
-
-        elif self.backend == 'mtcnn':
-            for detection in faces:
-                if detection["confidence"]  >= self.score_thr:
-                    face_index += 1
-                    x, y, w, h = detection["box"]
-                    detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
-                    self._write_face(os.path.join(save_path, '{}-{:3d}.jpg'.format(save_name, face_index)), detected_face)
-                    self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
+        for detection in faces:
+            face_index += 1
+            x, y, w, h = detection["box"]
+            detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
+            self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face)
+            self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
 
     def draw_faces(self, frame, faces, fontScale=0.5, lineColor=(0,255,255)):
         # Draw a rectangle around the faces

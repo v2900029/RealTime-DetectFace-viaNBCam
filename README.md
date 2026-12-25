@@ -15,24 +15,24 @@ Install:
 
 ## USAGE
 
-The following example illustrates the ease of use of this package:
+Using Notebook Camera (press `q` in the window to quit):
 
-Import packges:
-
-    import cv2 
-    from datetime import datetime
-    from utils.detect_face import FaceDector
-
-Using Notebook Camera:
-
-    open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn') # MTCNN
-    open_camera(cam_id=0, cap_size=(1280,720), backend='opencv') # OpenCV
+    python main.py --backend mtcnn     # MTCNN (default)
+    python main.py --backend opencv    # OpenCV
 
 Using .mp4 video:
 
-    open_camera(cam_id='data/2021102716333349.mp4', cap_size=(1280,720), backend='mtcnn') # MTCNN
-    open_camera(cam_id='data/2021102716333349.mp4', cap_size=(1280,720), backend='mtcnn') # OpenCV
+    python main.py --source data/2021102716333349.mp4 --backend mtcnn
 
+Detected faces are not saved by default. To save them to `outputs/`, set the minimum number of seconds between saves (`0` saves every frame):
+
+    python main.py --save-interval 5
+
+From Python:
+
+    from main import open_camera
+
+    open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=5)
 
 ## Reference
 

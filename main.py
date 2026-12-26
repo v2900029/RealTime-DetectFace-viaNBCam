@@ -1,10 +1,13 @@
 import argparse
 import csv
+import os
+# OpenCV 預設只往後找 4096 個封包，畫面長時間靜止或多音軌的影片會提早中斷；必須在 import cv2 之前設定
+os.environ.setdefault('OPENCV_FFMPEG_READ_ATTEMPTS', '1000000')
 import cv2 
 from datetime import datetime
 from utils.detect_face import FaceDector
+from utils.video import VideoClock, find_missing_part
 import logging
-import os
 import re
 import sys
 import time
@@ -13,9 +16,9 @@ os.makedirs('logs', exist_ok=True)
 logging.basicConfig(level=logging.INFO, filename='logs/{}.txt'.format(datetime.now().strftime('%Y%m%d')), filemode='a', encoding='utf-8',
 	                    format='[%(asctime)s %(levelname)-8s] %(message)s',
 	                    datefmt='%Y%m%d %H:%M:%S',)
-# 錯誤訊息除了寫入 log 檔，也顯示在終端機
+# 警告與錯誤訊息除了寫入 log 檔，也顯示在終端機
 console = logging.StreamHandler()
-console.setLevel(logging.ERROR)
+console.setLevel(logging.WARNING)
 logging.getLogger().addHandler(console)
 
 
@@ -39,14 +42,13 @@ def is_window_visible():
         return False
 
 
-def get_video_time(cap, frame_index):
-    """目前這一幀在影片中的秒數；採用影片本身的時間戳記，可變幀率的影片也正確"""
-    msec = cap.get(cv2.CAP_PROP_POS_MSEC)
-    if msec > 0 or frame_index == 0:
-        return max(msec, 0) / 1000
-    # 少數格式沒有時間戳記，改用幀率推算
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    return frame_index / fps if fps > 0 else 0.0
+def check_csv_path(path):
+    # 在載入模型之前先檢查，避免等待後才發現無法寫入
+    if os.path.exists(path):
+        raise FileExistsError('CSV file already exists: {}'.format(path))
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise FileNotFoundError('Folder for the CSV file does not exist: {}'.format(folder))
 
 
 def create_csv(path):
@@ -73,7 +75,10 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
     csv_path: 將每一幀偵測到的人臉寫入此 CSV 檔；檔案已存在時會報錯
     display: 是否開啟視窗顯示畫面；False 時改在終端機顯示進度
     frame_step: 每隔幾幀偵測一次；1 表示每一幀都偵測
+    回傳 True 表示結果完整；影片沒有讀完或有圖片存檔失敗時回傳 False，原因會寫入 log 並顯示在終端機
     """
+    if csv_path is not None:
+        check_csv_path(csv_path)
     face_detector = FaceDector(backend=backend, opencv_xml_path=HAAR_CASCADE_PATH, yolo_model_path=yolo_model_path)
     # 開啟攝影機 (整數編號) 或影片檔 (路徑)
     cap = cv2.VideoCapture(cam_id)
@@ -84,6 +89,10 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
     csv_file = None
     checked_frames = 0
     found_faces = 0
+    failed_images = 0
+    frame_index = -1
+    frame_time = 0.0
+    complete = True
     try:
         if csv_path is not None:
             csv_file = create_csv(csv_path)
@@ -96,12 +105,13 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         is_file = isinstance(cam_id, str) and os.path.isfile(cam_id)
         # 串流網址可能含有帳號密碼，不寫入結果
         source_name = os.path.basename(cam_id) if is_file else re.sub(r'//[^/]*@', '//', str(cam_id))
-        frame_index = -1
         live_start = None
         failing_since = None
         last_saved = None
         window_opened = False
         frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if is_file else 0
+        fps = cap.get(cv2.CAP_PROP_FPS) if is_file else 0
+        clock = VideoClock(fps)
         last_progress = time.monotonic()
         # 不把開啟攝影機的時間計入 FPS
         face_detector.start_time = datetime.now()
@@ -113,14 +123,16 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             if ret:
                 failing_since = None
                 frame_index += 1
-                if skip:
-                    continue
-
                 if is_file:
-                    frame_time = get_video_time(cap, frame_index)
+                    restarts = clock.restarts
+                    frame_time = clock.tick(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+                    if clock.restarts > restarts:
+                        logging.warning('Timestamps restart at frame {}; time_sec continues from the previous frame'.format(frame_index))
                 else:
                     live_start = time.monotonic() if live_start is None else live_start
                     frame_time = time.monotonic() - live_start
+                if skip:
+                    continue
 
                 faces = face_detector.detecFace(frame)
                 checked_frames += 1
@@ -133,7 +145,7 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                         save_name = '{}-{}-f{:06d}-{:.3f}s'.format(os.path.splitext(source_name)[0], face_detector.backend, frame_index, frame_time)
                     else:
                         save_name = 'camera-{}-{}-f{:06d}'.format(face_detector.backend, datetime.now().strftime('%Y%m%d %H-%M-%S.%f'), frame_index)
-                    face_detector.save_faces(frame, faces, save_name=save_name, save_path='./outputs/', verbose=1)
+                    failed_images += len(faces) - face_detector.save_faces(frame, faces, save_name=save_name, save_path='./outputs/', verbose=1)
                     last_saved = frame_time
                 if display:
                     frame = face_detector.draw_faces(frame, faces, fontScale=0.5, lineColor=(0,255,255))
@@ -146,6 +158,10 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                     print('Frame {}{} ({:.1f}s), {} faces found'.format(frame_index, total, frame_time, found_faces), flush=True)
             elif is_file:
                 logging.info('End of video: {!r}'.format(cam_id))
+                problem = find_missing_part(frame_index + 1, frame_time, frame_count, fps)
+                if problem is not None:
+                    complete = False
+                    logging.error('{}: {!r}'.format(problem, cam_id))
                 break
             elif failing_since is None:
                 failing_since = time.monotonic()
@@ -178,8 +194,16 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         if display:
             # Close all OpenCV windows
             cv2.destroyAllWindows()
-        else:
-            print('Checked {} frames, {} faces found'.format(checked_frames, found_faces), flush=True)
+        summary = 'Checked {} frames, {} faces found'.format(checked_frames, found_faces)
+        logging.info('{}; read {} frames ({:.3f}s), backend={}, frame_step={}'.format(
+            summary, frame_index + 1, frame_time, face_detector.backend, frame_step))
+        if not display:
+            print(summary, flush=True)
+
+    if failed_images > 0:
+        complete = False
+        logging.error('{} face images could not be saved'.format(failed_images))
+    return complete
 
 
 def non_negative_float(text):
@@ -223,8 +247,10 @@ if __name__ == '__main__':
     args = parse_args()
     source = int(args.source) if args.source.isdigit() else args.source
     try:
-        open_camera(cam_id=source, cap_size=(args.width, args.height), backend=args.backend, save_interval=args.save_interval,
-                    yolo_model_path=args.model, csv_path=args.csv, display=not args.no_display, frame_step=args.frame_step)
+        complete = open_camera(cam_id=source, cap_size=(args.width, args.height), backend=args.backend, save_interval=args.save_interval,
+                               yolo_model_path=args.model, csv_path=args.csv, display=not args.no_display, frame_step=args.frame_step)
     except KeyboardInterrupt:
         # 以 Ctrl+C 停止，已處理的結果仍會保留
         sys.exit(130)
+    # 結果不完整時以錯誤狀態結束，讓批次處理能夠察覺
+    sys.exit(0 if complete else 1)

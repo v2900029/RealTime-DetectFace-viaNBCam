@@ -50,6 +50,35 @@ def test_missing_cascade_is_rejected(path):
         FaceDector('opencv', opencv_xml_path=path)
 
 
+@pytest.mark.parametrize('content', ['', 'junk', '<?xml version="1.0"?><opencv_storage><a>1</a></opencv_storage>'])
+def test_invalid_cascade_is_rejected(tmp_path, content):
+    (tmp_path / 'bad.xml').write_text(content)
+    with pytest.raises(ValueError, match='Invalid Haar cascade file'):
+        FaceDector('opencv', opencv_xml_path='bad.xml')
+
+
+def test_opencv_never_opens_the_cascade_path_itself(monkeypatch):
+    # OpenCV 在 Windows 上無法開啟含中文的路徑，必須由 Python 讀取
+    original = cv2.CascadeClassifier
+
+    def create(*args):
+        assert args == ()
+        return original()
+    monkeypatch.setattr(cv2, 'CascadeClassifier', create)
+    assert not FaceDector('opencv', opencv_xml_path=CASCADE).face_dector.empty()
+
+
+def test_opencv_boxes_are_converted(detector, frame, monkeypatch):
+    class Classifier:
+        def detectMultiScale(self, image, **kwargs):
+            assert image.shape == frame.shape[:2]
+            return np.array([[1, 2, 30, 40], [5, 6, 70, 80]], np.int32)
+    monkeypatch.setattr(detector, 'face_dector', Classifier())
+    faces = detector.detecFace(frame)
+    assert [[int(v) for v in f['box']] for f in faces] == [[1, 2, 30, 40], [5, 6, 70, 80]]
+    assert faces[0]['confidence'] is None and faces[0]['backend'] == 'opencv'
+
+
 def test_opencv_finds_no_face_in_blank_frame(detector, frame):
     assert detector.detecFace(frame) == []
 
@@ -87,7 +116,9 @@ def test_score_threshold_can_be_changed(make_mtcnn, frame):
 
 def test_saved_image_is_the_face_region(detector, frame):
     frame[20:60, 30:80] = 255
-    detector.save_faces(frame, [face([30, 20, 50, 40])], save_name='face', save_path='new/folder')
+    assert detector.save_faces(frame, [face([30, 20, 50, 40])], save_name='face', save_path='new/folder') == 1
+    with open('new/folder/face-1.jpg', 'rb') as f:
+        assert f.read(2) == b'\xff\xd8'  # JPEG
     image = cv2.imread('new/folder/face-1.jpg')
     assert image.shape == (40, 50, 3)
     assert image.min() > 250
@@ -97,7 +128,8 @@ def test_failed_save_is_logged_and_does_not_stop(detector, frame, caplog):
     os.mkdir('face-1.jpg')  # 同名資料夾會讓第一張無法寫入
     empty = [200, 200, 10, 10]  # 完全在畫面外，裁切後沒有內容
     with caplog.at_level(logging.INFO):
-        detector.save_faces(frame, [face([0, 0, 10, 10]), face(empty), face([20, 20, 10, 10])], save_name='face')
+        saved = detector.save_faces(frame, [face([0, 0, 10, 10]), face(empty), face([20, 20, 10, 10])], save_name='face')
+    assert saved == 1
     assert caplog.text.count('Failed to save face image') == 2
     assert caplog.text.count('bbox') == 1
     assert os.path.isfile('face-3.jpg')
@@ -105,7 +137,7 @@ def test_failed_save_is_logged_and_does_not_stop(detector, frame, caplog):
 
 def test_unusable_output_directory_is_logged(detector, frame, caplog):
     open('outputs', 'w').close()
-    detector.save_faces(frame, [face([0, 0, 10, 10])], save_path='outputs')
+    assert detector.save_faces(frame, [face([0, 0, 10, 10])], save_path='outputs') == 0
     assert 'Cannot create output directory' in caplog.text
 
 

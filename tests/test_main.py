@@ -1,9 +1,12 @@
 import csv
+import logging
 import os
 
 import cv2
+import numpy as np
 import pytest
 
+from conftest import REPO
 from utils.detect_face import FaceDector
 
 
@@ -72,7 +75,7 @@ def window(monkeypatch):
 
 @pytest.fixture
 def capture(monkeypatch, frame, main):
-    monkeypatch.setattr(main, 'READ_TIMEOUT_SECONDS', 0.2)
+    monkeypatch.setattr(main, 'READ_TIMEOUT_SECONDS', 1)
 
     def install(reads):
         cap = FakeCapture(frame, reads)
@@ -251,17 +254,128 @@ def test_csv_does_not_contain_stream_password(main, window, capture, one_face, u
     assert read_csv('faces.csv')[0]['source'] == 'rtsp://camera/a@b'
 
 
-@pytest.mark.parametrize('msec, fps, frame_index, expected', [
-    (0, 10, 0, 0),
-    (533, 10, 3, 0.533),  # 可變幀率：以時間戳記為準
-    (0, 10, 3, 0.3),      # 沒有時間戳記
-    (0, 0, 3, 0),
-])
-def test_video_time(main, msec, fps, frame_index, expected):
-    class Capture:
-        def get(self, prop):
-            return {cv2.CAP_PROP_POS_MSEC: msec, cv2.CAP_PROP_FPS: fps}[prop]
-    assert main.get_video_time(Capture(), frame_index) == pytest.approx(expected)
+def test_live_time_is_seconds_since_the_first_frame(main, window, capture, one_face, monkeypatch):
+    capture([True] * 3)
+    window.quit_after = 3
+    monkeypatch.setattr(main.time, 'monotonic', iter(range(100, 1000)).__next__)
+    main.open_camera(0, backend='opencv', csv_path='faces.csv')
+    times = [float(row['time_sec']) for row in read_csv('faces.csv')]
+    assert 0 < times[1] < times[2]
+    assert times[2] < 100
+
+
+def test_csv_opens_correctly_in_excel(main, video, one_face):
+    main.open_camera(video, backend='opencv', csv_path='faces.csv')
+    with open('faces.csv', 'rb') as f:
+        assert f.read(3) == b'\xef\xbb\xbf'
+
+
+def test_csv_is_written_during_the_run(main, video, one_face, monkeypatch):
+    rows_seen = []
+    monkeypatch.setattr(FaceDector, 'draw_faces', lambda self, frame, faces, **kwargs: rows_seen.append(len(read_csv('faces.csv'))) or frame)
+    main.open_camera(video, backend='opencv', csv_path='faces.csv')
+    assert rows_seen == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize('path, error', [('faces.csv', FileExistsError), ('missing/faces.csv', FileNotFoundError)])
+def test_csv_path_is_checked_before_loading_the_model(main, video, monkeypatch, path, error):
+    open('faces.csv', 'w').close()
+    monkeypatch.setattr(main, 'FaceDector', None)
+    with pytest.raises(error):
+        main.open_camera(video, csv_path=path)
+
+
+def test_camera_size_is_requested(main, window, capture, monkeypatch):
+    cap = capture([True])
+    window.quit_after = 1
+    requested = {}
+    monkeypatch.setattr(cap, 'set', requested.__setitem__, raising=False)
+    main.open_camera(0, cap_size=(640, 480), backend='opencv')
+    assert requested == {cv2.CAP_PROP_FRAME_WIDTH: 640, cv2.CAP_PROP_FRAME_HEIGHT: 480}
+
+
+def test_complete_video_is_reported_as_complete(main, video, one_face, caplog):
+    assert main.open_camera(video, backend='opencv', save_interval=0) is True
+    assert not [record for record in caplog.records if record.levelname != 'INFO']
+
+
+def test_damaged_video_is_reported(main, one_face, caplog):
+    writer = cv2.VideoWriter('full.avi', cv2.VideoWriter_fourcc(*'MJPG'), 10, (160, 120))
+    for _ in range(60):
+        writer.write(np.random.default_rng(0).integers(0, 255, (120, 160, 3), np.uint8))
+    writer.release()
+    with open('full.avi', 'rb') as f:
+        data = f.read()
+    with open('damaged.avi', 'wb') as f:
+        f.write(data[:len(data) // 2])
+    assert main.open_camera('damaged.avi', backend='opencv', csv_path='faces.csv') is False
+    assert 'may be damaged' in caplog.text
+    assert 0 < len(read_csv('faces.csv')) < 60
+
+
+def test_failed_images_are_reported(main, video, one_face, caplog):
+    open('outputs', 'w').close()
+    assert main.open_camera(video, backend='opencv', save_interval=0) is False
+    assert '5 face images could not be saved' in caplog.text
+
+
+def test_run_summary_is_logged(main, video, one_face, caplog):
+    with caplog.at_level(logging.INFO):
+        main.open_camera(video, backend='opencv', frame_step=2)
+    assert 'Checked 3 frames, 3 faces found; read 5 frames (0.400s), backend=opencv, frame_step=2' in caplog.text
+
+
+# 在全新的程序中執行 main.py，只將偵測結果換成固定的人臉
+RUN_MAIN = """
+import runpy, sys
+from utils.detect_face import FaceDector
+mode = sys.argv[1]
+def detect(self, frame):
+    if mode == 'interrupt': raise KeyboardInterrupt
+    return [{'box': [10, 10, 40, 40], 'backend': self.backend, 'keypoints': None, 'confidence': None}]
+FaceDector.detecFace = detect
+script = sys.argv[2]
+sys.argv = [script] + sys.argv[3:]
+runpy.run_path(script, run_name='__main__')
+"""
+
+
+def run_main(run_python, *args, mode='detect'):
+    # 若誤開視窗，cv2 會因為沒有螢幕而失敗，不會卡住測試
+    return run_python(RUN_MAIN, mode, REPO / 'main.py', '--backend', 'opencv', '--no-display', *args, QT_QPA_PLATFORM='invalid')
+
+
+def test_command_line_options_reach_the_program(run_python, video):
+    result = run_main(run_python, '--source', video, '--csv', 'faces.csv', '--frame-step', '2', '--save-interval', '0.4')
+    assert result.returncode == 0, result.stderr
+    assert [row['frame'] for row in read_csv('faces.csv')] == ['0', '2', '4']
+    assert len(os.listdir('outputs')) == 2
+
+
+def test_incomplete_result_gives_an_error_exit_code(run_python, video):
+    open('outputs', 'w').close()
+    result = run_main(run_python, '--source', video, '--save-interval', '0')
+    assert result.returncode == 1
+    assert '5 face images could not be saved' in result.stderr
+
+
+def test_ctrl_c_exits_with_130(run_python, video):
+    result = run_main(run_python, '--source', video, '--csv', 'faces.csv', mode='interrupt')
+    assert result.returncode == 130
+    assert 'Traceback' not in result.stderr
+
+
+def test_opencv_is_told_to_search_further_for_frames(run_python):
+    # 畫面長時間靜止的影片需要較高的上限，且必須在載入 cv2 之前設定
+    result = run_python("""
+import os, sys
+class Finder:
+    def find_spec(self, name, path=None, target=None):
+        if name == 'cv2': print('READ_ATTEMPTS', os.environ.get('OPENCV_FFMPEG_READ_ATTEMPTS'))
+sys.meta_path.insert(0, Finder())
+import main
+""")
+    assert 'READ_ATTEMPTS 1000000' in result.stdout.splitlines(), result.stderr
 
 
 def parse(main, monkeypatch, *args):

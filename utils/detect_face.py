@@ -26,11 +26,7 @@ class FaceDector(object):
 
     def __prepare_detector(self):
         if self.backend == 'opencv':
-            if self.opencv_xml_path is None or not os.path.isfile(self.opencv_xml_path):
-                raise FileNotFoundError('Haar cascade file not found: {}'.format(self.opencv_xml_path))
-            face_dector = cv2.CascadeClassifier(self.opencv_xml_path)
-            if face_dector.empty():
-                raise ValueError('Invalid Haar cascade file: {}'.format(self.opencv_xml_path))
+            face_dector = self.__prepare_cascade()
         elif self.backend == 'mtcnn':
             # 各 backend 的大型套件只在使用時才載入
             import tensorflow as tf
@@ -41,6 +37,22 @@ class FaceDector(object):
         elif self.backend == 'yolo':
             face_dector = self.__prepare_yolo()
         return face_dector
+
+    def __prepare_cascade(self):
+        if self.opencv_xml_path is None or not os.path.isfile(self.opencv_xml_path):
+            raise FileNotFoundError('Haar cascade file not found: {}'.format(self.opencv_xml_path))
+        # 由 Python 讀取檔案，避免 OpenCV 在 Windows 上無法開啟含中文的路徑
+        with open(self.opencv_xml_path, encoding='utf-8', errors='replace') as f:
+            xml = f.read()
+        classifier = cv2.CascadeClassifier()
+        try:
+            storage = cv2.FileStorage(xml, cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+            loaded = classifier.read(storage.getFirstTopLevelNode())
+        except (cv2.error, SystemError):
+            loaded = False
+        if not loaded:
+            raise ValueError('Invalid Haar cascade file: {}'.format(self.opencv_xml_path))
+        return classifier
 
     def __prepare_yolo(self):
         # 先確認檔案存在並使用絕對路徑，否則 ultralytics 會嘗試自動下載同名的官方模型
@@ -139,18 +151,22 @@ class FaceDector(object):
         return True
 
     def save_faces(self, frame, faces, save_name='output', save_path='./', verbose=1):
+        """儲存每張人臉，回傳成功儲存的張數"""
         face_index=0
+        saved = 0
         try:
             os.makedirs(save_path, exist_ok=True)
         except OSError as e:
             logging.error('Cannot create output directory: {}'.format(e))
-            return
+            return saved
         for detection in faces:
             face_index += 1
             x, y, w, h = detection["box"]
             detected_face = frame[int(y):int(y+h), int(x):int(x+w)]
             if self._write_face(os.path.join(save_path, '{}-{:d}.jpg'.format(save_name, face_index)), detected_face):
+                saved += 1
                 self._update_log(face_index=face_index, detection=detection, filename=save_name, verbose=verbose)
+        return saved
 
     def draw_faces(self, frame, faces, fontScale=0.5, lineColor=(0,255,255)):
         # Draw a rectangle around the faces

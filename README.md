@@ -47,6 +47,8 @@ Using a video file or a stream (replace with your own path or URL):
     python main.py --source path/to/video.mp4 --backend mtcnn
     python main.py --source rtsp://camera/stream --backend mtcnn
 
+Download videos from the web before processing them: a URL is treated as a live stream, so its times would be wrong.
+
 A camera or stream that delivers no frames for about 5 seconds is reported as lost. A video file ends normally.
 
 To write every detected face to a CSV file:
@@ -58,6 +60,8 @@ To write **only the CSV file**, without a window or images:
     python main.py --source path/to/video.mp4 --csv faces.csv --no-display
 
 Progress is shown in the terminal. Press Ctrl+C to stop; the results so far are kept. For long videos, `--frame-step 5` checks only every 5th frame.
+
+If a video cannot be read to the end, or images cannot be saved, an error is shown and the program exits with status 1. The results so far are kept. This check compares the last frame with the length stated in the file, so it can miss a cut-off `.ts` file, and it can report a complete file whose stated length is wrong.
 
 Face images are not saved by default. To save them to `outputs/`, set the minimum number of seconds between saves (`0` saves every frame). For video files this is the time in the video, so the same video always gives the same images:
 
@@ -76,7 +80,7 @@ Options:
 | `--no-display` | | Do not open a window. Requires `--csv` or `--save-interval` |
 | `--frame-step` | `1` | Only check (and show) every Nth frame. Frame numbers and times still refer to the original video |
 
-Detections below a confidence of 0.90 (MTCNN) or 0.50 (YOLO) are ignored. OpenCV Haar cascades report no confidence.
+Detections below a confidence of 0.90 (MTCNN) or 0.50 (YOLO) are ignored. OpenCV Haar cascades report no confidence, and faces smaller than 50x50 pixels are ignored.
 
 From Python:
 
@@ -86,13 +90,15 @@ From Python:
 
 ## CSV columns
 
-One row per detected face. Frames without a face, and frames skipped by `--frame-step`, have no rows.
+One row per detected face. Frames without a face, and frames skipped by `--frame-step`, have no rows. The log file records how many frames were checked.
+
+The file is UTF-8 with a byte order mark, so that Excel shows Chinese text correctly. In Python, open it with `encoding='utf-8-sig'`; pandas needs no setting.
 
 | Column | Description |
 | --- | --- |
-| `source` | Video file name, camera index or stream URL (without user name and password) |
+| `source` | Video file name without its folder, camera index or stream URL (without user name and password) |
 | `frame` | Frame number, starting at 0 |
-| `time_sec` | Seconds from the start of the video; for cameras and streams, seconds since the first frame |
+| `time_sec` | Seconds from the first video frame, which can differ from a media player if the sound starts earlier; for cameras and streams, seconds since the first frame |
 | `face` | Number of the face within the frame, starting at 1. It does not follow a person across frames |
 | `x`, `y`, `width`, `height` | Face box in pixels, from the top left corner of the frame |
 | `confidence` | Detection confidence, empty for `opencv` |
@@ -100,7 +106,7 @@ One row per detected face. Frames without a face, and frames skipped by `--frame
 
 ## Files
 
-* `logs/YYYYMMDD.txt`: messages such as errors or the end of a video and, when faces are saved, the position and confidence of each saved face. Created in the current directory; runs on the same day are appended.
+* `logs/YYYYMMDD.txt`: messages such as errors, a summary of each run and, when faces are saved, the position and confidence of each saved face. Created in the current directory; runs on the same day are appended.
 * `outputs/`: saved face images. Created in the current directory. Images from video files are named `video-mtcnn-f000123-4.100s-1.jpg`: video name, detection method, frame number, time and face number, matching the CSV. Running the same video again, or another video with the same name, overwrites them.
 * `weights/haarcascade_frontalface_default.xml`: used by the OpenCV backend.
 * `weights/mtcnn_weights.npy`: not used by the current code. mtcnn 1.0.0 ships the same weights.

@@ -313,6 +313,110 @@ def test_damaged_video_is_reported(main, one_face, caplog):
     assert 0 < len(read_csv('faces.csv')) < 60
 
 
+class FakeVideo:
+    """依序提供指定時間戳記的影片檔；None 代表讀取失敗"""
+    def __init__(self, frame, timestamps, fps, frame_count):
+        self.frame, self.timestamps = frame, iter(timestamps)
+        self.properties = {cv2.CAP_PROP_FPS: fps, cv2.CAP_PROP_FRAME_COUNT: frame_count}
+
+    def isOpened(self):
+        return True
+
+    def set(self, *args):
+        return False
+
+    def get(self, prop):
+        return self.properties.get(prop, 0)
+
+    def grab(self):
+        timestamp = next(self.timestamps, None)
+        if timestamp is None:
+            return False
+        self.properties[cv2.CAP_PROP_POS_MSEC] = timestamp * 1000
+        return True
+
+    def read(self):
+        ret = self.grab()
+        return ret, self.frame if ret else None
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def fake_video(monkeypatch, frame):
+    def install(timestamps, fps=10, frame_count=None):
+        open('fake.mkv', 'w').close()
+        count = len(timestamps) if frame_count is None else frame_count
+        monkeypatch.setattr(cv2, 'VideoCapture', lambda source: FakeVideo(frame, timestamps, fps, count))
+        return 'fake.mkv'
+    return install
+
+
+@pytest.mark.parametrize('step', [1, 2])
+def test_time_follows_the_timestamps(main, fake_video, one_face, step):
+    source = fake_video([0, 0.1, 0.3, 0.7, 1.0])
+    assert main.open_camera(source, backend='opencv', csv_path='faces.csv', frame_step=step) is True
+    assert [row['time_sec'] for row in read_csv('faces.csv')] == ['0.000', '0.100', '0.300', '0.700', '1.000'][::step]
+
+
+@pytest.mark.parametrize('step', [1, 2])
+def test_reading_continues_after_a_damaged_section(main, fake_video, one_face, caplog, step):
+    source = fake_video([0, 0.1, None, None, None, 0.5, 0.6, None, 0.8])
+    assert main.open_camera(source, backend='opencv', csv_path='faces.csv', frame_step=step) is False
+    assert [row['time_sec'] for row in read_csv('faces.csv')] == ['0.000', '0.100', '0.500', '0.600', '0.800'][::step]
+    assert 'Damaged sections skipped: 2' in caplog.text
+
+
+def test_timestamp_problems_are_shown(main, fake_video, one_face, caplog):
+    source = fake_video([0, 0.1, 0.2, 9, 0.4, 0.5, 0.6, 0.7])
+    assert main.open_camera(source, backend='opencv', csv_path='faces.csv') is True
+    record, = [r for r in caplog.records if 'time_sec of frames 3 to 3 is wrong' in r.getMessage()]
+    # 警告也要顯示在終端機
+    assert record.levelno >= main.console.level
+
+
+def test_images_are_still_saved_after_a_damaged_timestamp(main, fake_video, one_face):
+    source = fake_video([0, 0.1, 0.2, 900, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
+    main.open_camera(source, backend='opencv', save_interval=0.4)
+    assert sorted(name.split('-')[2] for name in os.listdir('outputs')) == ['f000000', 'f000003', 'f000004', 'f000008']
+
+
+def test_long_gap_is_reported_but_accepted(main, fake_video, one_face, caplog):
+    source = fake_video([0, 0.1, 25.1, 25.2])
+    assert main.open_camera(source, backend='opencv') is True
+    assert 'No frames for 25.0s after 0.1s' in caplog.text
+
+
+@pytest.mark.parametrize('mp4_duration, complete', [(None, False), (0.4, True), (3, False)])
+def test_mp4_duration_is_preferred_over_the_frame_count(main, fake_video, one_face, monkeypatch, mp4_duration, complete):
+    # 剪輯過的 MP4，標示的幀數包含隱藏的幀
+    source = fake_video([0, 0.1, 0.2, 0.3], frame_count=30)
+    monkeypatch.setattr(main, 'read_mp4_duration', lambda path: mp4_duration)
+    assert main.open_camera(source, backend='opencv') is complete
+
+
+def test_video_without_readable_frames_is_reported(main, fake_video, caplog):
+    assert main.open_camera(fake_video([], frame_count=0), backend='opencv', csv_path='faces.csv') is False
+    assert 'No frames could be read' in caplog.text
+
+
+@pytest.mark.parametrize('close', [False, True])
+def test_stopping_early_while_writing_results_is_incomplete(main, window, video, one_face, caplog, monkeypatch, close):
+    if close:
+        visible = iter([True, False])
+        monkeypatch.setattr(main, 'is_window_visible', lambda: next(visible))
+    else:
+        window.quit_after = 2
+    assert main.open_camera(video, backend='opencv', csv_path='faces.csv') is False
+    assert 'Stopped at 0.1s' in caplog.text
+
+
+def test_stopping_a_preview_is_not_an_error(main, window, video, one_face):
+    window.quit_after = 2
+    assert main.open_camera(video, backend='opencv') is True
+
+
 def test_failed_images_are_reported(main, video, one_face, caplog):
     open('outputs', 'w').close()
     assert main.open_camera(video, backend='opencv', save_interval=0) is False
@@ -357,6 +461,17 @@ def test_incomplete_result_gives_an_error_exit_code(run_python, video):
     result = run_main(run_python, '--source', video, '--save-interval', '0')
     assert result.returncode == 1
     assert '5 face images could not be saved' in result.stderr
+
+
+def test_error_is_written_to_the_log_file_without_password(run_python):
+    result = run_main(run_python, '--source', 'http://user:secret@127.0.0.1:9/x', '--csv', 'faces.csv')
+    assert result.returncode == 1
+    name, = os.listdir('logs')
+    with open(os.path.join('logs', name), encoding='utf-8') as f:
+        log = f.read()
+    for text in (log, result.stderr):
+        assert "Cannot open video source: 'http://127.0.0.1:9/x'" in text
+    assert 'secret' not in log
 
 
 def test_ctrl_c_exits_with_130(run_python, video):

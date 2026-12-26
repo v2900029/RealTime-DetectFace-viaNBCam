@@ -49,7 +49,7 @@ Using a video file or a stream (replace with your own path or URL):
 
 Download videos from the web before processing them: a URL is treated as a live stream, so its times would be wrong.
 
-A camera or stream that delivers no frames for about 5 seconds is reported as lost. A video file ends normally.
+A camera or stream that delivers no frames for about 5 seconds is reported as lost. For a network stream that stalls without closing, this can take about 35 seconds. A video file ends normally.
 
 To write every detected face to a CSV file:
 
@@ -61,7 +61,21 @@ To write **only the CSV file**, without a window or images:
 
 Progress is shown in the terminal. Press Ctrl+C to stop; the results so far are kept. For long videos, `--frame-step 5` checks only every 5th frame.
 
-If a video cannot be read to the end, or images cannot be saved, an error is shown and the program exits with status 1. The results so far are kept. This check compares the last frame with the length stated in the file, so it can miss a cut-off `.ts` file, and it can report a complete file whose stated length is wrong.
+### Incomplete results
+
+The program exits with status 1, keeps the results so far, and shows the reason if:
+
+* the video cannot be read to the end, or damaged sections were skipped,
+* you stopped the video early with `q` or the close button while writing a CSV file or images (Ctrl+C exits with status 130),
+* images could not be saved.
+
+Exit status 0 does not prove that a video is undamaged:
+
+* The end is checked against the length stated in the file. Up to 3 seconds (or a quarter of a short clip) may be missing without an error. Formats that do not state the full length, such as `.ts`, `.mpg` or recordings that were interrupted, can be cut off without an error.
+* Damage in the middle is not always noticed. A warning is shown if there are no frames for 5 seconds or more, which is also normal for screen recordings of a still picture.
+* Right after a damaged section, the decoder can repeat older pictures for a moment, so faces there may belong to an earlier time.
+
+The other way round, a complete video can be reported as incomplete if its sound is more than 3 seconds longer than its picture (not for `.mp4` and `.mov`).
 
 Face images are not saved by default. To save them to `outputs/`, set the minimum number of seconds between saves (`0` saves every frame). For video files this is the time in the video, so the same video always gives the same images:
 
@@ -97,8 +111,8 @@ The file is UTF-8 with a byte order mark, so that Excel shows Chinese text corre
 | Column | Description |
 | --- | --- |
 | `source` | Video file name without its folder, camera index or stream URL (without user name and password) |
-| `frame` | Frame number, starting at 0 |
-| `time_sec` | Seconds from the first video frame, which can differ from a media player if the sound starts earlier; for cameras and streams, seconds since the first frame |
+| `frame` | Frame number, starting at 0. Frames lost through damage are not counted, so use `time_sec` to find a position in a damaged video |
+| `time_sec` | Seconds from the first video frame, which can differ from a media player if the sound starts earlier; for cameras and streams, seconds since the first frame. Damaged or missing timestamps are repaired where possible; a warning names the frames where this is uncertain |
 | `face` | Number of the face within the frame, starting at 1. It does not follow a person across frames |
 | `x`, `y`, `width`, `height` | Face box in pixels, from the top left corner of the frame |
 | `confidence` | Detection confidence, empty for `opencv` |

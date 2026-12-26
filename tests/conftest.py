@@ -26,7 +26,7 @@ def main():
 def run_python(tmp_path):
     """在全新的 Python 程序中執行程式碼，用於測試 import 時的行為"""
     def run(code, *args, **env):
-        full_env = {k: v for k, v in os.environ.items() if k != 'ULTRALYTICS_SAFE_LOAD'}
+        full_env = {k: v for k, v in os.environ.items() if k not in ('ULTRALYTICS_SAFE_LOAD', 'OPENCV_FFMPEG_READ_ATTEMPTS')}
         full_env.update(PYTHONPATH=str(REPO), YOLO_CONFIG_DIR=str(tmp_path), YOLO_AUTOINSTALL='false', **env)
         return subprocess.run([sys.executable, '-c', code, *map(str, args)], env=full_env, cwd=tmp_path,
                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)

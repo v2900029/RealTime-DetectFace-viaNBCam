@@ -6,7 +6,7 @@ os.environ.setdefault('OPENCV_FFMPEG_READ_ATTEMPTS', '1000000')
 import cv2 
 from datetime import datetime
 from utils.detect_face import FaceDector
-from utils.video import VideoClock, find_missing_part
+from utils.video import VideoClock, find_missing_part, read_mp4_duration
 import logging
 import re
 import sys
@@ -24,6 +24,12 @@ logging.getLogger().addHandler(console)
 
 # 攝影機或串流偶爾會掉幀，持續讀取失敗超過此秒數才視為斷線
 READ_TIMEOUT_SECONDS = 5
+
+# 影片檔讀取失敗後最多再試幾次；損壞的片段之後可能還有正常的畫面
+READ_RETRIES = 10000
+
+# 影片中相鄰兩幀相隔超過此秒數時提出警告
+GAP_SECONDS = 5
 
 # 不開視窗時，每隔幾秒在終端機顯示一次進度
 PROGRESS_SECONDS = 10
@@ -75,21 +81,26 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
     csv_path: 將每一幀偵測到的人臉寫入此 CSV 檔；檔案已存在時會報錯
     display: 是否開啟視窗顯示畫面；False 時改在終端機顯示進度
     frame_step: 每隔幾幀偵測一次；1 表示每一幀都偵測
-    回傳 True 表示結果完整；影片沒有讀完或有圖片存檔失敗時回傳 False，原因會寫入 log 並顯示在終端機
+    回傳 True 表示結果完整；影片沒有讀完、有損壞的片段、中途停止或有圖片存檔失敗時回傳 False，原因會寫入 log 並顯示在終端機
     """
     if csv_path is not None:
         check_csv_path(csv_path)
+    is_file = isinstance(cam_id, str) and os.path.isfile(cam_id)
+    # 串流網址可能含有帳號密碼，不寫入結果與 log
+    source_name = os.path.basename(cam_id) if is_file else re.sub(r'//[^/]*@', '//', str(cam_id))
     face_detector = FaceDector(backend=backend, opencv_xml_path=HAAR_CASCADE_PATH, yolo_model_path=yolo_model_path)
     # 開啟攝影機 (整數編號) 或影片檔 (路徑)
     cap = cv2.VideoCapture(cam_id)
     if not cap.isOpened():
         cap.release()
-        raise RuntimeError('Cannot open video source: {!r}'.format(cam_id))
+        raise RuntimeError('Cannot open video source: {!r}'.format(cam_id if is_file else source_name))
 
     csv_file = None
     checked_frames = 0
     found_faces = 0
     failed_images = 0
+    interruptions = 0
+    stopped = False
     frame_index = -1
     frame_time = 0.0
     complete = True
@@ -101,10 +112,6 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_size[0])
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_size[1])
 
-        # 影片檔讀取失敗代表播放完畢；其餘來源 (攝影機、串流) 則需重試
-        is_file = isinstance(cam_id, str) and os.path.isfile(cam_id)
-        # 串流網址可能含有帳號密碼，不寫入結果
-        source_name = os.path.basename(cam_id) if is_file else re.sub(r'//[^/]*@', '//', str(cam_id))
         live_start = None
         failing_since = None
         last_saved = None
@@ -120,14 +127,20 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             # 從攝影機擷取一張影像；略過的幀只前進、不取出影像，速度較快
             skip = (frame_index + 1) % frame_step != 0
             ret, frame = (cap.grab(), None) if skip else cap.read()
+            if not ret and is_file:
+                # 遇到損壞的片段也會讀取失敗，再試多次仍失敗才視為播放完畢
+                for _ in range(READ_RETRIES):
+                    ret, frame = (cap.grab(), None) if skip else cap.read()
+                    if ret:
+                        interruptions += 1
+                        break
             if ret:
                 failing_since = None
                 frame_index += 1
                 if is_file:
-                    restarts = clock.restarts
                     frame_time = clock.tick(cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
-                    if clock.restarts > restarts:
-                        logging.warning('Timestamps restart at frame {}; time_sec continues from the previous frame'.format(frame_index))
+                    if clock.problem is not None:
+                        logging.warning('{}: {!r}'.format(clock.problem, cam_id))
                 else:
                     live_start = time.monotonic() if live_start is None else live_start
                     frame_time = time.monotonic() - live_start
@@ -139,8 +152,8 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                 found_faces += len(faces)
                 if csv_file is not None:
                     write_faces(csv_file, source_name, frame_index, frame_time, faces)
-                # 容許極小的浮點數誤差，否則間隔剛好相等時會漏存
-                if faces and save_interval is not None and (last_saved is None or frame_time - last_saved >= save_interval - 1e-6):
+                # 容許極小的浮點數誤差，否則間隔剛好相等時會漏存；時間若因修正而倒退也要儲存
+                if faces and save_interval is not None and (last_saved is None or not 0 <= frame_time - last_saved < save_interval - 1e-6):
                     if is_file:
                         save_name = '{}-{}-f{:06d}-{:.3f}s'.format(os.path.splitext(source_name)[0], face_detector.backend, frame_index, frame_time)
                     else:
@@ -158,7 +171,11 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
                     print('Frame {}{} ({:.1f}s), {} faces found'.format(frame_index, total, frame_time, found_faces), flush=True)
             elif is_file:
                 logging.info('End of video: {!r}'.format(cam_id))
-                problem = find_missing_part(frame_index + 1, frame_time, frame_count, fps)
+                problem = None
+                if frame_index < 0:
+                    problem = 'No frames could be read; the video may be damaged'
+                elif frame_index + 1 < frame_count and fps > 0:
+                    problem = find_missing_part(frame_time, read_mp4_duration(cam_id) or frame_count / fps, fps)
                 if problem is not None:
                     complete = False
                     logging.error('{}: {!r}'.format(problem, cam_id))
@@ -166,7 +183,7 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             elif failing_since is None:
                 failing_since = time.monotonic()
             elif time.monotonic() - failing_since >= READ_TIMEOUT_SECONDS:
-                raise RuntimeError('Lost video source: {!r}'.format(cam_id))
+                raise RuntimeError('Lost video source: {!r}'.format(source_name))
             else:
                 time.sleep(0.05)
 
@@ -179,18 +196,18 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
 
             # 若按下 q 鍵則離開迴圈
             if cv2.waitKey(1) & 0xFF == ord('q'):
+                stopped = True
                 break
 
             # 視窗曾經開啟、現在卻不可見，表示使用者按了關閉鈕
             if is_window_visible():
                 window_opened = True
             elif window_opened:
+                stopped = True
                 break
     finally:
         # Release the camera
         cap.release()
-        if csv_file is not None:
-            csv_file.close()
         if display:
             # Close all OpenCV windows
             cv2.destroyAllWindows()
@@ -199,7 +216,19 @@ def open_camera(cam_id=0, cap_size=(1280,720), backend='mtcnn', save_interval=No
             summary, frame_index + 1, frame_time, face_detector.backend, frame_step))
         if not display:
             print(summary, flush=True)
+        # 磁碟已滿時關閉檔案也會出錯，因此放在最後
+        if csv_file is not None:
+            csv_file.close()
 
+    if interruptions > 0:
+        complete = False
+        logging.error('Damaged sections skipped: {}; frame numbers after them are too low: {!r}'.format(interruptions, cam_id))
+    gap, gap_start = clock.largest_gap()
+    if gap >= GAP_SECONDS:
+        logging.warning('No frames for {:.1f}s after {:.1f}s; a part may be missing, or the picture did not change: {!r}'.format(gap, gap_start, cam_id))
+    if stopped and is_file and (csv_path is not None or save_interval is not None):
+        complete = False
+        logging.warning('Stopped at {:.1f}s, before the end of the video: {!r}'.format(frame_time, cam_id))
     if failed_images > 0:
         complete = False
         logging.error('{} face images could not be saved'.format(failed_images))
@@ -252,5 +281,9 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         # 以 Ctrl+C 停止，已處理的結果仍會保留
         sys.exit(130)
+    except Exception:
+        # 同時寫入 log 檔與終端機
+        logging.exception('Stopped by an error')
+        sys.exit(1)
     # 結果不完整時以錯誤狀態結束，讓批次處理能夠察覺
     sys.exit(0 if complete else 1)

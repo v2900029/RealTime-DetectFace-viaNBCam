@@ -53,6 +53,12 @@ To write every detected face to a CSV file:
 
     python main.py --source path/to/video.mp4 --csv faces.csv
 
+To write **only the CSV file**, without a window or images:
+
+    python main.py --source path/to/video.mp4 --csv faces.csv --no-display
+
+Progress is shown in the terminal. Press Ctrl+C to stop; the results so far are kept. For long videos, `--frame-step 5` checks only every 5th frame.
+
 Face images are not saved by default. To save them to `outputs/`, set the minimum number of seconds between saves (`0` saves every frame). For video files this is the time in the video, so the same video always gives the same images:
 
     python main.py --source path/to/video.mp4 --save-interval 5
@@ -67,6 +73,8 @@ Options:
 | `--width`, `--height` | `1280`, `720` | Requested camera frame size; video files keep their own size |
 | `--csv` | | Write every detected face to this CSV file, which must not exist yet |
 | `--save-interval` | | Minimum seconds between saved images; no images are saved if omitted |
+| `--no-display` | | Do not open a window. Requires `--csv` or `--save-interval` |
+| `--frame-step` | `1` | Only check (and show) every Nth frame. Frame numbers and times still refer to the original video |
 
 Detections below a confidence of 0.90 (MTCNN) or 0.50 (YOLO) are ignored. OpenCV Haar cascades report no confidence.
 
@@ -78,7 +86,7 @@ From Python:
 
 ## CSV columns
 
-One row per detected face. Frames without a face have no rows.
+One row per detected face. Frames without a face, and frames skipped by `--frame-step`, have no rows.
 
 | Column | Description |
 | --- | --- |

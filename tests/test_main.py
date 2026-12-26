@@ -26,6 +26,9 @@ class FakeCapture:
             return True, self.frame.copy()
         return False, None
 
+    def grab(self):
+        return self.read()[0]
+
     def release(self):
         self.released = True
 
@@ -168,6 +171,61 @@ def test_csv_has_one_row_per_face(main, video, monkeypatch):
     assert not os.path.exists('outputs')
 
 
+@pytest.fixture
+def no_window(monkeypatch):
+    def fail(*args):
+        raise AssertionError('window function was called')
+    for name in ('imshow', 'waitKey', 'getWindowProperty', 'destroyAllWindows'):
+        monkeypatch.setattr(cv2, name, fail)
+
+
+def test_csv_only_opens_no_window_and_saves_no_images(main, video, one_face, no_window, capsys):
+    main.open_camera(video, backend='opencv', csv_path='faces.csv', display=False)
+    assert len(read_csv('faces.csv')) == 5
+    assert not os.path.exists('outputs')
+    assert 'Checked 5 frames, 5 faces found' in capsys.readouterr().out
+
+
+def test_progress_is_shown_without_window(main, video, one_face, no_window, monkeypatch, capsys):
+    monkeypatch.setattr(main, 'PROGRESS_SECONDS', 0)
+    main.open_camera(video, backend='opencv', display=False)
+    assert 'Frame 2 of 5 (0.2s), 3 faces found' in capsys.readouterr().out
+
+
+def test_images_can_be_saved_without_window(main, video, one_face, no_window):
+    main.open_camera(video, backend='opencv', save_interval=0, display=False)
+    assert len(os.listdir('outputs')) == 5
+
+
+def test_lost_camera_is_reported_without_window(main, capture, one_face, no_window):
+    capture([True])
+    with pytest.raises(RuntimeError, match='Lost video source'):
+        main.open_camera(0, backend='opencv', csv_path='faces.csv', display=False)
+
+
+@pytest.mark.parametrize('step, frames', [(1, '01234'), (2, '024'), (3, '03'), (9, '0')])
+@pytest.mark.parametrize('display', [True, False])
+def test_frame_step_keeps_original_frame_numbers(main, window, video, one_face, step, frames, display):
+    main.open_camera(video, backend='opencv', csv_path='faces.csv', display=display, frame_step=step)
+    rows = read_csv('faces.csv')
+    assert [row['frame'] for row in rows] == list(frames)
+    assert [row['time_sec'] for row in rows] == ['0.{}00'.format(f) for f in frames]
+    assert window.shown == (len(frames) if display else 0)
+
+
+def test_dropped_frame_does_not_shift_the_frame_step(main, window, capture, one_face):
+    capture([True, True, False, True, True, True])
+    window.quit_after = 2
+    main.open_camera(0, backend='opencv', csv_path='faces.csv', frame_step=3)
+    assert [row['frame'] for row in read_csv('faces.csv')] == ['0', '3']
+
+
+def test_lost_camera_is_detected_on_skipped_frames(main, capture, one_face):
+    capture([True, True])
+    with pytest.raises(RuntimeError, match='Lost video source'):
+        main.open_camera(0, backend='opencv', frame_step=5)
+
+
 def test_existing_csv_is_not_overwritten(main, video):
     with open('faces.csv', 'w') as f:
         f.write('earlier results')
@@ -227,6 +285,8 @@ def test_backend_is_case_insensitive(main, monkeypatch):
     ['--backend', 'opencv', '--model', 'face.pt'],
     ['--save-interval', '-5'],
     ['--save-interval', 'nan'],
+    ['--no-display'],
+    ['--frame-step', '0'],
 ])
 def test_invalid_arguments_are_rejected(main, monkeypatch, args):
     with pytest.raises(SystemExit) as error:
